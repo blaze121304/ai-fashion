@@ -1,0 +1,197 @@
+{
+  "_meta": {
+    "title"  : "Virtual Fitting — SDXL + IPAdapter + ControlNet (RTX 3090 Ti)",
+    "note"   : [
+      "ComfyUI API Format 워크플로우입니다.",
+      "노드 ID '1'(person), '2'(clothes), '3'(mask) 는 backend_pipeline.py 와 매칭됩니다.",
+      "실제 사용 전: ComfyUI WebUI에서 열어 모델 파일명을 환경에 맞게 수정한 뒤",
+      "'Save (API Format)'으로 이 파일을 덮어쓰세요.",
+      "RTX 3090 Ti (24GB): KSampler steps=30, resolution=1024 권장"
+    ]
+  },
+
+  "1": {
+    "class_type": "LoadImage",
+    "_label"    : "INPUT — Person Image",
+    "inputs"    : {
+      "image" : "person_placeholder.png",
+      "upload": "image"
+    }
+  },
+
+  "2": {
+    "class_type": "LoadImage",
+    "_label"    : "INPUT — Clothes Image",
+    "inputs"    : {
+      "image" : "clothes_placeholder.png",
+      "upload": "image"
+    }
+  },
+
+  "3": {
+    "class_type": "LoadImage",
+    "_label"    : "INPUT — SAM2 Mask Image (grayscale)",
+    "inputs"    : {
+      "image" : "mask_placeholder.png",
+      "upload": "image"
+    }
+  },
+
+  "4": {
+    "class_type": "CheckpointLoaderSimple",
+    "_label"    : "SDXL Base Model",
+    "_note"     : "models/checkpoints/ 에 .safetensors 배치. RealVisXL 또는 SDXL-base 권장",
+    "inputs"    : {
+      "ckpt_name": "realvisxlV50_v50Bakedvae.safetensors"
+    }
+  },
+
+  "5": {
+    "class_type": "CLIPTextEncode",
+    "_label"    : "Positive Prompt",
+    "inputs"    : {
+      "text": "a realistic photo of a person wearing the exact same clothes, virtual try-on result, high quality, 8k, photorealistic, natural studio lighting, detailed fabric texture, sharp focus, fashion photography",
+      "clip": ["4", 1]
+    }
+  },
+
+  "6": {
+    "class_type": "CLIPTextEncode",
+    "_label"    : "Negative Prompt",
+    "inputs"    : {
+      "text": "deformed body, bad anatomy, wrong clothes, different outfit, blurry, low quality, artifacts, extra limbs, missing limbs, watermark, text, logo, cartoon, painting",
+      "clip": ["4", 1]
+    }
+  },
+
+  "7": {
+    "class_type": "IPAdapterModelLoader",
+    "_label"    : "IPAdapter Model",
+    "_note"     : "models/ipadapter/ 에 배치. ip-adapter-plus_sdxl_vit-h 권장 (의류 외형 보존력 높음)",
+    "inputs"    : {
+      "ipadapter_file": "ip-adapter-plus_sdxl_vit-h.safetensors"
+    }
+  },
+
+  "8": {
+    "class_type": "CLIPVisionLoader",
+    "_label"    : "CLIP Vision Encoder (for IPAdapter)",
+    "_note"     : "models/clip_vision/ 에 배치",
+    "inputs"    : {
+      "clip_name": "clip_vision_g.safetensors"
+    }
+  },
+
+  "9": {
+    "class_type": "IPAdapterApply",
+    "_label"    : "IPAdapter — Clothes Appearance Injection",
+    "_note"     : "weight 0.8~0.9 사이가 의류 외형 보존과 자연스러운 합성의 균형점",
+    "inputs"    : {
+      "model"       : ["4",  0],
+      "ipadapter"   : ["7",  0],
+      "clip_vision" : ["8",  0],
+      "image"       : ["2",  0],
+      "weight"      : 0.85,
+      "noise"       : 0.0,
+      "weight_type" : "original",
+      "start_at"    : 0.0,
+      "end_at"      : 1.0,
+      "unfold_batch": false
+    }
+  },
+
+  "10": {
+    "class_type": "DWPreprocessor",
+    "_label"    : "DWPose — Person Body Keypoint Extraction",
+    "_note"     : "ComfyUI-ControlNet-Aux 커스텀 노드 필요. 신체 포즈를 ControlNet에 전달",
+    "inputs"    : {
+      "image"         : ["1",  0],
+      "detect_hand"   : "enable",
+      "detect_body"   : "enable",
+      "detect_face"   : "disable",
+      "resolution"    : 1024,
+      "bbox_detector" : "yolox_l.onnx",
+      "pose_estimator": "dw-ll_ucoco_384.onnx"
+    }
+  },
+
+  "11": {
+    "class_type": "ControlNetLoader",
+    "_label"    : "ControlNet — OpenPose SDXL",
+    "_note"     : "models/controlnet/ 에 배치. thibaud/controlnet-openpose-sdxl-1.0 권장",
+    "inputs"    : {
+      "control_net_name": "controlnet-openpose-sdxl-1.0.safetensors"
+    }
+  },
+
+  "12": {
+    "class_type": "ControlNetApply",
+    "_label"    : "ControlNet — Apply Pose Conditioning",
+    "_note"     : "strength 0.7~0.8: 포즈 고정력과 자연스러움의 균형",
+    "inputs"    : {
+      "conditioning": ["5",  0],
+      "control_net" : ["11", 0],
+      "image"       : ["10", 0],
+      "strength"    : 0.75
+    }
+  },
+
+  "13": {
+    "class_type": "ImageToMask",
+    "_label"    : "Mask — Grayscale → Single-channel Tensor",
+    "_note"     : "SAM2 흑백 마스크(L mode)를 ComfyUI 마스크 텐서로 변환",
+    "inputs"    : {
+      "image"  : ["3",  0],
+      "channel": "red"
+    }
+  },
+
+  "14": {
+    "class_type": "InpaintModelConditioning",
+    "_label"    : "Inpaint Conditioning — 옷 영역에만 생성 유도",
+    "_note"     : "마스크 영역(옷 부분)에 새 의류를 합성, 나머지 영역은 원본 유지",
+    "inputs"    : {
+      "positive"  : ["12", 0],
+      "negative"  : ["6",  0],
+      "vae"       : ["4",  2],
+      "pixels"    : ["1",  0],
+      "mask"      : ["13", 0]
+    }
+  },
+
+  "15": {
+    "class_type": "KSampler",
+    "_label"    : "KSampler — SDXL Diffusion",
+    "_note"     : "RTX 3090 Ti 24GB: steps=30, cfg=7.0, denoise=0.85~0.95 권장",
+    "inputs"    : {
+      "model"        : ["9",  0],
+      "positive"     : ["14", 0],
+      "negative"     : ["14", 1],
+      "latent_image" : ["14", 2],
+      "seed"         : 42,
+      "steps"        : 30,
+      "cfg"          : 7.0,
+      "sampler_name" : "dpmpp_2m",
+      "scheduler"    : "karras",
+      "denoise"      : 0.90
+    }
+  },
+
+  "16": {
+    "class_type": "VAEDecode",
+    "_label"    : "VAE Decode — Latent → Pixel Image",
+    "inputs"    : {
+      "samples": ["15", 0],
+      "vae"    : ["4",  2]
+    }
+  },
+
+  "17": {
+    "class_type": "SaveImage",
+    "_label"    : "OUTPUT — Save Result (backend_pipeline.py 가 이 노드 출력을 읽음)",
+    "inputs"    : {
+      "images"          : ["16", 0],
+      "filename_prefix" : "virtual_fitting"
+    }
+  }
+}
